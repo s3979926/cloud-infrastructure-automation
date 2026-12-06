@@ -1,0 +1,100 @@
+
+name: Section D 8(a) and 8(b) AWS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Choose what Terraform should do"
+        required: true
+        type: choice
+        default: plan
+        options:
+          - plan
+          - deploy
+          - destroy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: section-c-terraform
+  cancel-in-progress: false
+
+jobs:
+  infrastructure:
+    name: Section D Infrastructure
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - name: Install deployment tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible jq
+          ansible-galaxy collection install community.docker
+
+      - name: Configure EC2 SSH key
+        env:
+          PRIVATE_KEY: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$PRIVATE_KEY" > "$HOME/.ssh/cosc2759-a2"
+          chmod 600 "$HOME/.ssh/cosc2759-a2"
+          ssh-keygen -y -f "$HOME/.ssh/cosc2759-a2" \
+            > "$HOME/.ssh/cosc2759-a2.pub"
+
+      - name: Restrict SSH access to GitHub runner
+        shell: bash
+        run: |
+          RUNNER_IP=$(curl -4 -fsS https://checkip.amazonaws.com | tr -d '\r\n')
+
+          if ! python3 -c \
+            'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' \
+            "$RUNNER_IP"; then
+            echo "Error: Invalid runner IPv4 address"
+            exit 1
+          fi
+
+          echo "TF_VAR_ssh_allowed_cidr=${RUNNER_IP}/32" >> "$GITHUB_ENV"
+          echo "SSH restricted to ${RUNNER_IP}/32"
+      - name: Initialize Terraform
+        run: terraform -chdir=terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET:?Set TF_STATE_BUCKET}"
+
+      - name: Validate Terraform
+        run: terraform -chdir=terraform validate
+
+      - name: Terraform plan
+        if: inputs.operation == 'plan'
+        run: terraform -chdir=terraform plan -input=false -no-color
+
+      - name: Deploy Section D
+        if: inputs.operation == 'deploy'
+        run: bash ./deploy.sh
+
+      - name: Destroy Section D infrastructure
+        if: inputs.operation == 'destroy'
+        run: terraform -chdir=terraform destroy -input=false -auto-approve
