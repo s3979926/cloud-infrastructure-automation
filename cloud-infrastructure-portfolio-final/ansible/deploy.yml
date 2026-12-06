@@ -1,0 +1,83 @@
+
+---
+# Install Docker on all EC2 instances
+- name: Configure Docker on all EC2 instances
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Update apt package cache
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install Docker
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - python3-docker
+        state: present
+
+    - name: Ensure Docker service is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+# Deploy PostgreSQL to the Database EC2
+- name: Deploy PostgreSQL database
+  hosts: database
+  become: true
+
+  tasks:
+    - name: Start PostgreSQL database container
+      no_log: true
+      community.docker.docker_container:
+        name: posts-db
+        image: liamrmit/sdo-2026:db
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "5432:5432"
+        env:
+          POSTGRES_USER: "foo-user"
+          POSTGRES_PASSWORD: "{{ lookup('ansible.builtin.env', 'DB_PASSWORD', default=undef()) }}"
+          POSTGRES_DB: "posts"
+
+# Deploy Backend to both Backend EC2 instances
+- name: Deploy Backend service
+  hosts: backend
+  become: true
+
+  tasks:
+    - name: Start Backend container
+      no_log: true
+      community.docker.docker_container:
+        name: posts-backend
+        image: liamrmit/sdo-2026:backend
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "8080:8080"
+        env:
+          PORT: "8080"
+          DB_USER: "foo-user"
+          DB_PASSWORD: "{{ lookup('ansible.builtin.env', 'DB_PASSWORD', default=undef()) }}"
+          DB_HOST: "{{ hostvars[groups['database'][0]].private_ip }}"
+
+# Deploy Frontend to both Frontend EC2 instances
+- name: Deploy Frontend service
+  hosts: frontend
+  become: true
+
+  tasks:
+    - name: Start Frontend container
+      community.docker.docker_container:
+        name: posts-frontend
+        image: liamrmit/sdo-2026:frontend
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "8081:8081"
+        env:
+          PORT: "8081"
+          BACKEND_URL: "http://{{ backend_alb_dns_name }}:8080"
